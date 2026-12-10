@@ -1,0 +1,428 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="robots" content="noindex">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#faf5ee">
+<title>Staff scanner · The Gathering JWA</title>
+<!-- The Apps Script link is set in ../config.js (shared with the whole website) -->
+<script src="../config.js"></script>
+<!-- QR reader: works well on iPhone (uses the phone's built-in reader when it has one) -->
+<script type="module">
+  import QrScanner from 'https://unpkg.com/qr-scanner@1.4.2/qr-scanner.min.js';
+  window.QrScanner = QrScanner;
+</script>
+<style>
+  :root{--ink:#2b1a14;--muted:#6b5d55;--line:#efe3d6;--bg:#faf5ee;--brand:#9b2a1c;--brand-d:#7a1f14;
+        --ok:#0f8a4c;--ok-d:#0b6b3a;--err:#c62828;--warn:#b35c00}
+  *{box-sizing:border-box}
+  html,body{margin:0;min-height:100%;background:var(--bg);color:var(--ink);font-family:system-ui,-apple-system,"Segoe UI",Tahoma,Arial,sans-serif}
+  button,input{font-family:inherit}
+  [hidden]{display:none!important}
+  .wrap{max-width:480px;margin:0 auto;padding:14px 14px calc(16px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:12px;min-height:100vh}
+  .card{background:#fff;border:1px solid var(--line);border-radius:18px;padding:14px 16px}
+  .cap{font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.6px}
+  .btn{height:54px;border-radius:14px;border:0;background:var(--brand);color:#fff;font-size:17px;font-weight:800;width:100%}
+  .btn.ghost{background:#fff;color:var(--brand);border:1.5px solid var(--brand)}
+  .btn:disabled{opacity:.55}
+  .field{width:100%;height:54px;border-radius:14px;border:1px solid #d9ccbf;background:#fff;color:var(--ink);font-size:17px;padding:0 14px}
+  .field:focus{outline:2px solid var(--brand);border-color:transparent}
+
+  /* header */
+  .hdr{display:flex;align-items:center;justify-content:space-between}
+  .hdr .logos{display:flex;align-items:center;gap:8px}
+  .hdr .logos img:first-child{width:40px}
+  .hdr .logos img:last-child{width:64px;mix-blend-mode:multiply}
+  .hdr .who{text-align:right}
+  .hdr .who b{display:block;font-size:14px}
+  .hdr .who span{font-size:12px;color:var(--muted)}
+
+  /* login */
+  #login .wrap{justify-content:center;text-align:center}
+  #login .big-logo{width:200px;margin:0 auto;mix-blend-mode:multiply}
+  #login h1{margin:0;font-size:24px}
+  #login p{margin:0;color:var(--muted)}
+  #pin{text-align:center;font-size:24px;letter-spacing:8px}
+  .err{color:var(--err);min-height:22px;font-size:15px}
+
+  /* counter */
+  .count{display:flex;align-items:baseline;gap:6px;margin-top:4px}
+  .count b{font-size:40px;line-height:1;color:var(--brand)}
+  .count span{font-size:18px;font-weight:600;color:var(--muted)}
+  .bar{height:10px;background:#f3e7da;border-radius:10px;margin-top:10px;overflow:hidden}
+  .bar i{display:block;height:100%;width:0;background:var(--brand);border-radius:10px;transition:width .4s}
+  .chips{display:flex;gap:8px;margin-top:10px;font-size:13px;font-weight:700}
+  .chips div{flex:1;border-radius:10px;padding:8px 10px}
+  .chips .a{background:#e7eefc;color:#1f4fb5}.chips .k{background:#fff1dc;color:#8a4d00}
+
+  /* camera */
+  .cam{height:260px;border-radius:18px;overflow:hidden;background:#1d1816;position:relative;flex:none}
+  #reader{width:100%;height:100%;object-fit:cover;display:block}
+  .cam .box{position:absolute;left:50%;top:50%;width:200px;height:200px;transform:translate(-50%,-50%);border:4px solid #fff;border-radius:18px;pointer-events:none}
+  .cam .msg{position:absolute;bottom:10px;left:0;right:0;text-align:center;color:#f2e6dd;font-size:14px;font-weight:600;text-shadow:0 1px 3px #000;pointer-events:none}
+  .camErr{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:20px;text-align:center;color:#ffd7c9;font-size:14px;line-height:1.5}
+
+  /* last scans */
+  .scan-row{display:flex;align-items:center;gap:10px;padding:8px 0;border-top:1px solid #f3e7da;font-size:14px}
+  .scan-row:first-of-type{border-top:0}
+  .dot{width:10px;height:10px;border-radius:50%;flex:none}
+  .scan-row span.t{color:var(--muted);font-size:12px}
+  .scan-row .n{flex:1}
+
+  /* bottom sheet (scan result) */
+  .shade{position:fixed;inset:0;background:rgba(20,10,5,.45);z-index:10;display:flex;align-items:flex-end;justify-content:center}
+  .sheet{background:#fff;width:100%;max-width:480px;border-radius:24px 24px 0 0;padding:18px 18px calc(18px + env(safe-area-inset-bottom));box-shadow:0 -6px 30px rgba(0,0,0,.2)}
+  .status{display:flex;align-items:center;gap:10px;border-radius:14px;padding:12px 14px;font-size:18px;font-weight:800;color:#fff}
+  .status.ok{background:var(--ok)}.status.err{background:var(--err)}.status.warn{background:var(--warn)}
+  .status svg{flex:none}
+  .guest{margin:16px 2px 6px}
+  .guest .name{font-size:24px;font-weight:800}
+  .tag{display:inline-block;border-radius:999px;padding:5px 12px;font-size:14px;font-weight:800;margin-top:8px}
+  .tag.Adult{background:#e7eefc;color:#1f4fb5}.tag.Kid{background:#fff1dc;color:#8a4d00}
+  .meta{font-size:14px;color:var(--muted);margin-top:8px;line-height:1.5}
+  .note{background:#fff1dc;color:#6b3d00;border-radius:12px;padding:10px 12px;font-size:14px;font-weight:600;margin-top:10px}
+  .actions{display:flex;gap:10px;margin-top:16px}
+  .actions .admit{flex:2;height:60px;font-size:20px;background:var(--ok)}
+  .actions .admit.warn{background:var(--warn)}
+  .actions .cancel{flex:1;height:60px}
+  .done{text-align:center;padding:26px 0 10px}
+  .done .ic{width:96px;height:96px;border-radius:50%;background:var(--ok);display:flex;align-items:center;justify-content:center;margin:0 auto}
+  .done b{display:block;font-size:26px;margin-top:14px}
+
+  /* panels */
+  .panelHead{display:flex;align-items:center;justify-content:space-between}
+  .panelHead h2{margin:0;font-size:20px}
+  .x{background:none;border:0;font-size:15px;font-weight:700;color:var(--brand);min-height:44px;padding:0 6px}
+  .tk{display:flex;align-items:center;gap:10px;padding:10px 0;border-top:1px solid #f3e7da;font-size:15px}
+  .tk span{flex:1}
+  .tk button{height:44px;border:0;border-radius:12px;background:var(--ok);color:#fff;font-weight:800;padding:0 14px}
+</style>
+</head>
+<body>
+
+<!-- ============ PIN ============ -->
+<div id="login">
+  <div class="wrap">
+    <img src="../school_logo.png" alt="Jeddah World Academy" style="width:70px;margin:0 auto">
+    <img class="big-logo" src="../event_logo.jpg" alt="The Gathering — J.W.A">
+    <h1>Staff scanner</h1>
+    <p>Enter the staff PIN to start</p>
+    <input id="pin" class="field" type="password" inputmode="numeric" autocomplete="off" aria-label="Staff PIN">
+    <input id="door" class="field" type="text" placeholder="Door name (e.g. Main gate)" aria-label="Door name">
+    <div id="loginErr" class="err"></div>
+    <button id="go" class="btn">Start scanning</button>
+  </div>
+</div>
+
+<!-- ============ MAIN ============ -->
+<div id="app" hidden>
+  <div class="wrap">
+    <div class="hdr">
+      <div class="logos"><img src="../school_logo.png" alt="Jeddah World Academy"><img src="../event_logo.jpg" alt="The Gathering"></div>
+      <div class="who"><b id="dayShort">—</b><span id="doorName">Door</span></div>
+    </div>
+
+    <div class="card">
+      <div style="display:flex;justify-content:space-between"><div class="cap">Checked in</div><div class="cap" id="pct">0%</div></div>
+      <div class="count"><b id="cIn">0</b><span id="cTotal">/ 0 tickets</span></div>
+      <div class="bar"><i id="cBar"></i></div>
+      <div class="chips"><div class="a" id="cA">Adults 0 / 0</div><div class="k" id="cK">Kids 0 / 0</div></div>
+    </div>
+
+    <div class="cam">
+      <video id="reader" playsinline muted></video>
+      <div class="box" aria-hidden="true"></div>
+      <div class="msg" id="camMsg">Ready to scan</div>
+      <div class="camErr" id="camErr" hidden></div>
+    </div>
+
+    <div class="card" style="flex:1 1 auto">
+      <div class="cap" style="margin-bottom:4px">Last scans (this phone)</div>
+      <div id="recent"><div class="scan-row" style="color:var(--muted)">No scans yet</div></div>
+    </div>
+
+    <div style="display:flex;gap:10px">
+      <button class="btn ghost" id="openSearch">Search booking</button>
+      <button class="btn ghost" id="openStats" style="flex:0 0 120px">Nights</button>
+    </div>
+  </div>
+</div>
+
+<!-- ============ SCAN RESULT SHEET ============ -->
+<div class="shade" id="sheetWrap" hidden>
+  <div class="sheet" id="sheet" role="dialog" aria-modal="true" aria-label="Scan result"></div>
+</div>
+
+<!-- ============ SEARCH / NIGHTS PANELS (sheet style) ============ -->
+<div class="shade" id="panelWrap" hidden>
+  <div class="sheet" style="max-height:85vh;overflow:auto">
+    <div id="searchPanel">
+      <div class="panelHead"><h2>Find a booking</h2><button class="x" data-close>Close</button></div>
+      <div style="display:flex;gap:8px;margin-top:12px">
+        <input id="q" class="field" placeholder="ORD-XXXXXX or JWA-XXXXXXXX" autocapitalize="characters">
+        <button id="find" class="btn" style="width:100px">Find</button>
+      </div>
+      <div id="found" style="margin-top:12px"></div>
+    </div>
+    <div id="statsPanel" hidden>
+      <div class="panelHead"><h2>Both nights</h2><button class="x" data-close>Close</button></div>
+      <div id="statsBox" style="margin-top:10px"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+let PIN = '', scanner = null, busy = false, lastText = '', lastAt = 0, quietUntil = 0, stats = null, recent = [];
+
+const SVG = {
+  ok:   '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
+  err:  '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+  warn: '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17.5v.5"/></svg>',
+  big:  '<svg width="56" height="56" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
+};
+
+// ---- talk to Apps Script (POST text/plain → no CORS preflight)
+async function api(body) {
+  const res = await fetch(API_URL, { method: 'POST', body: JSON.stringify(Object.assign({ pin: PIN }, body)),
+                                      headers: { 'Content-Type': 'text/plain;charset=utf-8' } });
+  const data = await res.json();
+  if (data.error) throw new Error(data.error);
+  return data;
+}
+const esc = s => { const d = document.createElement('div'); d.textContent = s == null ? '' : String(s); return d.innerHTML; };
+
+// ---- login
+try { $('#door').value = localStorage.getItem('door') || ''; recent = JSON.parse(localStorage.getItem('recent') || '[]'); } catch (e) {}
+$('#go').onclick = async () => {
+  if (API_URL.indexOf('/exec') < 0) { $('#loginErr').textContent = 'Set API_URL in config.js first.'; return; }
+  PIN = $('#pin').value.trim();
+  $('#go').disabled = true; $('#loginErr').textContent = '';
+  try {
+    const r = await api({ api: 'login' });
+    const door = $('#door').value.trim() || 'Door';
+    try { localStorage.setItem('door', door); } catch (e) {}
+    $('#doorName').textContent = door + ' · scanning';
+    setStats(r.stats); drawRecent();
+    $('#login').hidden = true; $('#app').hidden = false;
+    startCamera();
+  } catch (e) {
+    $('#loginErr').textContent = e.message === 'Failed to fetch' ? 'No connection to the ticket system.' : e.message;
+  }
+  $('#go').disabled = false;
+};
+$('#pin').addEventListener('keydown', e => { if (e.key === 'Enter') $('#go').click(); });
+
+// ---- counter
+function setStats(s) {
+  if (!s) return;
+  stats = s;
+  const t = s.dates.find(d => d.value === s.today) || s.dates[0];
+  const pct = t.total ? Math.round(t.checkedIn / t.total * 100) : 0;
+  $('#cIn').textContent = t.checkedIn; $('#cTotal').textContent = '/ ' + t.total + ' tickets';
+  $('#pct').textContent = pct + '%'; $('#cBar').style.width = pct + '%';
+  $('#cA').textContent = 'Adults ' + t.adultsIn + ' / ' + t.adults;
+  $('#cK').textContent = 'Kids ' + t.kidsIn + ' / ' + t.kids;
+  $('#dayShort').textContent = t.label.replace(/, \d{4}$/, '').replace(/ 20\d\d$/, '') + (t.value === s.today ? '' : ' (not today)');
+}
+
+// ---- last scans (kept on this phone)
+function addRecent(color, text) {
+  const now = new Date();
+  recent.unshift({ color, text, time: now.toTimeString().slice(0, 5) });
+  recent = recent.slice(0, 6);
+  try { localStorage.setItem('recent', JSON.stringify(recent)); } catch (e) {}
+  drawRecent();
+}
+function drawRecent() {
+  if (!recent.length) return;
+  $('#recent').innerHTML = recent.map(r =>
+    '<div class="scan-row"><span class="dot" style="background:' + r.color + '"></span><span class="n">' + esc(r.text) +
+    '</span><span class="t">' + esc(r.time) + '</span></div>').join('');
+}
+
+// ---- camera
+async function startCamera() {
+  const fail = () => {
+    $('#camErr').hidden = false;
+    $('#camErr').innerHTML = 'Camera could not start.<br>Allow camera access for this site in the browser settings, then reload.<br>Meanwhile use <b>Search booking</b>.';
+  };
+  for (let i = 0; !window.QrScanner && i < 50; i++) await new Promise(r => setTimeout(r, 100));  // wait for the reader to load
+  if (!window.QrScanner) return fail();
+  const video = $('#reader');
+  scanner = new QrScanner(video, res => onScan(res.data), {
+    preferredCamera: 'environment',
+    maxScansPerSecond: 15,
+    returnDetailedScanResult: true,
+    // Search the middle of the camera picture (what staff see inside the white frame), at good detail.
+    calculateScanRegion: v => {
+      const size = Math.round(Math.min(v.videoWidth, v.videoHeight) * 0.85);
+      const d = Math.min(size, 800);
+      return { x: Math.round((v.videoWidth - size) / 2), y: Math.round((v.videoHeight - size) / 2),
+               width: size, height: size, downScaledWidth: d, downScaledHeight: d };
+    },
+  });
+  try { await scanner.start(); } catch (e) { return fail(); }
+  // Zoom in a little: big iPhones cannot focus closer than ~20 cm, so this lets staff hold the phone
+  // farther away and still get a large, sharp code. Ignored on phones that do not support zoom.
+  try {
+    const track = video.srcObject.getVideoTracks()[0];
+    const caps = track.getCapabilities ? track.getCapabilities() : {};
+    if (caps.zoom) await track.applyConstraints({ advanced: [{ zoom: Math.min(2, caps.zoom.max) }] });
+    if (caps.focusMode && caps.focusMode.includes('continuous')) await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] });
+  } catch (e) {}
+}
+function pauseCam() { try { scanner && scanner.pause(); } catch (e) {} }
+function resumeCam() { try { scanner && scanner.start(); } catch (e) {} }
+
+async function onScan(text) {
+  const now = Date.now();
+  // ignore scans just after a result closes, and the same code for 10 s (it is often still in view)
+  if (busy || now < quietUntil || (text === lastText && now - lastAt < 10000)) return;
+  busy = true; lastText = text; lastAt = now;
+  pauseCam(); $('#camMsg').textContent = 'Checking…';
+  try { showPreview(Object.assign(await api({ api: 'preview', t: text }), { scanned: text })); }
+  catch (e) { showPreview({ ok: false, reason: 'ERROR', message: e.message, scanned: text }); }
+}
+
+// Shows what the camera read, so a wrong or foreign code can be told apart from a real ticket.
+function scannedNote(text) {
+  const id = u => { const m = String(u).match(/\/macros\/s\/([^/]+)\//); return m ? m[1] : ''; };
+  const other = id(text) && id(API_URL) && id(text) !== id(API_URL);
+  return '<div class="note" style="word-break:break-all">' +
+    (other ? '<b>This ticket was made by a different ticket-system link than the one this scanner uses.</b><br>' : '') +
+    'Scanned: ' + esc(text.length > 140 ? text.slice(0, 140) + '…' : text) + '</div>';
+}
+
+// ---- result sheet: preview → Admit
+function showPreview(r) {
+  let tone, title, canAdmit = false, extra = '';
+  if (!r.ok) {
+    tone = 'err';
+    title = { INVALID: 'Not a ticket for this event', NOT_FOUND: 'Ticket not found' }[r.reason] || ('Error: ' + (r.message || 'try again'));
+  } else if (r.status === 'USED') {
+    tone = 'err'; title = 'Already used at ' + r.usedAt;
+    extra = '<div class="note" style="background:#fdecec;color:#8e1b1b">Do not admit again. Check the booking with Search if there is a problem.</div>';
+  } else if (r.status !== 'PAID') {
+    tone = 'err'; title = 'Not paid';
+  } else if (r.wrongDay) {
+    tone = 'warn'; title = 'Ticket is for ' + r.dateLabel; canAdmit = true;
+    extra = '<div class="note">Ask the supervisor before admitting.</div>';
+  } else {
+    tone = 'ok'; title = 'Valid ticket'; canAdmit = true;
+  }
+  if (!r.ok && r.scanned) extra += scannedNote(r.scanned);
+  if (r.ok && r.type === 'Kid' && canAdmit) extra += '<div class="note">Check the child looks under 10.</div>';
+
+  let html = '<div class="status ' + tone + '">' + SVG[tone] + '<span>' + esc(title) + '</span></div>';
+  if (r.ok) {
+    html += '<div class="guest"><div class="name">' + esc(r.label) + ' · ' + esc(r.holder) + '</div>' +
+      '<span class="tag ' + esc(r.type) + '">' + (r.type === 'Kid' ? 'KID · ' + esc(r.kidAge) : 'ADULT') + '</span>' +
+      '<div class="meta">' + esc(r.dateLabel) + '<br>Booking ' + esc(r.orderId) + ' · ' + r.groupIn + ' of ' + r.groupTotal + ' already in</div></div>';
+  }
+  html += extra + '<div class="actions">';
+  html += canAdmit
+    ? '<button class="btn cancel ghost" id="cancelBtn">Cancel</button><button class="btn admit' + (tone === 'warn' ? ' warn' : '') + '" id="admitBtn">Admit</button>'
+    : '<button class="btn" id="cancelBtn">Scan next</button>';
+  html += '</div>';
+  $('#sheet').innerHTML = html;
+  $('#sheetWrap').hidden = false;
+  buzz(tone === 'ok');
+
+  $('#cancelBtn').onclick = () => {
+    if (r.ok) addRecent(tone === 'err' ? '#c62828' : '#9a8f88', (canAdmit ? 'Not admitted · ' : (r.status === 'USED' ? 'Already used · ' : '')) + r.label + ' · ' + r.holder);
+    else addRecent('#c62828', title);
+    closeSheet();
+  };
+  if (canAdmit) $('#admitBtn').onclick = () => admit(r);
+}
+
+async function admit(r) {
+  const b = $('#admitBtn'); b.disabled = true; b.textContent = 'Admitting…';
+  try {
+    const res = await api({ api: 'admit', id: r.id });
+    if (res.stats) setStats(res.stats);
+    if (!res.ok) { showPreview(Object.assign({}, r, { status: res.reason === 'ALREADY_USED' ? 'USED' : 'X', usedAt: res.usedAt })); return; }
+    addRecent('#0f8a4c', r.label + ' · ' + r.holder);
+    $('#sheet').innerHTML = '<div class="done"><div class="ic">' + SVG.big + '</div><b>Admitted</b>' +
+      '<div class="meta">' + esc(r.label) + ' · ' + esc(r.holder) + ' · group ' + res.groupIn + ' of ' + res.groupTotal + ' in</div></div>';
+    setTimeout(closeSheet, 1300);
+  } catch (e) {
+    b.disabled = false; b.textContent = 'Admit';
+    alert(e.message === 'Failed to fetch' ? 'No connection — try again.' : e.message);
+  }
+}
+
+function closeSheet() {
+  $('#sheetWrap').hidden = true; busy = false; quietUntil = Date.now() + 1500; $('#camMsg').textContent = 'Ready to scan'; resumeCam();
+}
+
+function buzz(good) {
+  if (navigator.vibrate) navigator.vibrate(good ? 80 : [90, 60, 90]);
+  try {
+    const ctx = buzz.ctx || (buzz.ctx = new (window.AudioContext || window.webkitAudioContext)());
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.frequency.value = good ? 880 : 220; o.type = good ? 'sine' : 'square'; g.gain.value = 0.12;
+    o.connect(g); g.connect(ctx.destination); o.start(); o.stop(ctx.currentTime + (good ? 0.12 : 0.4));
+  } catch (e) {}
+}
+
+// ---- search & nights panels
+function openPanel(which) {
+  pauseCam(); busy = true;
+  $('#searchPanel').hidden = which !== 'search'; $('#statsPanel').hidden = which !== 'stats';
+  $('#panelWrap').hidden = false;
+}
+document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => { $('#panelWrap').hidden = true; busy = false; resumeCam(); });
+$('#openSearch').onclick = () => { openPanel('search'); setTimeout(() => $('#q').focus(), 50); };
+$('#openStats').onclick = async () => {
+  openPanel('stats');
+  $('#statsBox').innerHTML = '<div class="meta">Loading…</div>';
+  try {
+    const s = (await api({ api: 'stats' })).stats; setStats(s);
+    $('#statsBox').innerHTML = s.dates.map(d => {
+      const pct = d.total ? Math.round(d.checkedIn / d.total * 100) : 0;
+      return '<div class="card" style="margin-bottom:10px"><div class="cap">' + esc(d.label) + (d.value === s.today ? ' · today' : '') + '</div>' +
+        '<div class="count"><b>' + d.checkedIn + '</b><span>/ ' + d.total + '</span></div><div class="bar"><i style="width:' + pct + '%"></i></div>' +
+        '<div class="chips"><div class="a">Adults ' + d.adultsIn + ' / ' + d.adults + '</div><div class="k">Kids ' + d.kidsIn + ' / ' + d.kids + '</div></div></div>';
+    }).join('');
+  } catch (e) { $('#statsBox').textContent = e.message; }
+};
+
+$('#find').onclick = async () => {
+  const id = $('#q').value.trim();
+  if (!id) return;
+  const out = $('#found');
+  out.innerHTML = '<div class="meta">Searching…</div>';
+  try {
+    const o = await api({ api: 'lookup', id });
+    if (!o.found) { out.innerHTML = '<div class="meta">Nothing found with this ID.</div>'; return; }
+    out.innerHTML = '<div style="font-weight:800;font-size:17px">' + esc(o.name) + '</div><div class="meta" style="margin:2px 0 8px">' +
+      esc(o.phone) + ' · ' + esc(o.orderId) + ' · ' + esc(o.dateLabel) + (o.status !== 'PAID' ? ' · <b style="color:#c62828">NOT PAID</b>' : '') + '</div>';
+    o.tickets.forEach(t => {
+      const row = document.createElement('div'); row.className = 'tk';
+      const label = document.createElement('span');
+      label.textContent = t.label + ' (' + (t.type === 'Kid' ? 'kid' : 'adult') + ') — ' + (t.status === 'USED' ? 'in at ' + t.usedAt : t.status === 'PAID' ? 'not in yet' : t.status);
+      row.append(label);
+      if (t.status === 'PAID' && o.status === 'PAID') {
+        const b = document.createElement('button'); b.textContent = 'Admit';
+        b.onclick = async () => {
+          b.disabled = true;
+          try {
+            const res = await api({ api: 'admit', id: t.id });
+            if (res.stats) setStats(res.stats);
+            if (res.ok) addRecent('#0f8a4c', t.label + ' · ' + o.name + ' (search)');
+            $('#find').click();
+          } catch (e) { alert(e.message); b.disabled = false; }
+        };
+        row.append(b);
+      }
+      out.append(row);
+    });
+  } catch (e) { out.innerHTML = '<div class="meta">' + esc(e.message) + '</div>'; }
+};
+$('#q').addEventListener('keydown', e => { if (e.key === 'Enter') $('#find').click(); });
+</script>
+</body>
+</html>

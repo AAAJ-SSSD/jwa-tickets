@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tickets · JWA Gathering Night</title>
+<link rel="stylesheet" href="style.css">
+<style>
+  .qty{display:flex;align-items:center;gap:12px;border:1px solid #cfd5e1;border-radius:12px;padding:10px 12px;margin-bottom:8px}
+  .qty .l{flex:1}.qty .l small{display:block;color:var(--muted);font-weight:400}
+  .qty button{width:38px;height:38px;border-radius:50%;border:1px solid var(--brand);background:#fff;color:var(--brand);font-size:20px;cursor:pointer}
+  .qty button:disabled{opacity:.35;cursor:not-allowed}
+  .qty output{min-width:22px;text-align:center;font-size:18px;font-weight:700}
+  .total{display:flex;justify-content:space-between;font-size:18px;font-weight:700;margin:6px 0 16px;padding-top:10px;border-top:1px solid var(--line)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card" id="main">
+    <div class="loading">Loading… · جارٍ التحميل…</div>
+  </div>
+</div>
+
+<template id="formTpl">
+  <p class="sub center" dir="rtl" id="nameAr"></p>
+  <div class="price" id="price"></div>
+
+  <form id="f" novalidate>
+    <label>Full name · الاسم الكامل
+      <input type="text" name="name" maxlength="100" autocomplete="name" required>
+    </label>
+    <label>Email · البريد الإلكتروني
+      <input type="email" name="email" maxlength="150" autocomplete="email" required>
+    </label>
+    <label>Phone · رقم الجوال
+      <input type="tel" name="phone" placeholder="05XXXXXXXX" autocomplete="tel" inputmode="tel" maxlength="16" required>
+    </label>
+
+    <fieldset>
+      <legend>Date · التاريخ</legend>
+      <div id="dates"></div>
+    </fieldset>
+
+    <fieldset>
+      <legend>Tickets · التذاكر</legend>
+      <div class="qty">
+        <span class="l">Adults · بالغون<small id="adultEach"></small></span>
+        <button type="button" data-t="adults" data-d="-1" aria-label="fewer adults">−</button>
+        <output id="adults">1</output>
+        <button type="button" data-t="adults" data-d="1" aria-label="more adults">+</button>
+      </div>
+      <div class="qty">
+        <span class="l">Kids · أطفال<small id="kidAge"></small><small id="kidEach"></small></span>
+        <button type="button" data-t="kids" data-d="-1" aria-label="fewer kids">−</button>
+        <output id="kids">0</output>
+        <button type="button" data-t="kids" data-d="1" aria-label="more kids">+</button>
+      </div>
+      <div class="total"><span>Total · المجموع</span><span id="total"></span></div>
+    </fieldset>
+
+    <div id="err" class="alert err" hidden></div>
+    <button id="btn" class="btn" type="submit">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20M6 15h4"/></svg>
+      <span id="btnText"></span>
+    </button>
+    <p class="note center">Each person gets their own QR ticket by email after payment.<br>
+      <span dir="rtl">ستصلك تذكرة برمز QR لكل شخص على بريدك بعد الدفع.</span></p>
+  </form>
+
+  <div id="next" hidden>
+    <div class="alert ok"><span id="holdEn"></span><br><span dir="rtl" id="holdAr"></span></div>
+    <div class="row"><span>Booking</span><b id="sumId"></b></div>
+    <div class="row"><span>Tickets</span><b id="sumQty"></b></div>
+    <div class="row"><span>Total</span><b id="sumTotal"></b></div>
+    <p></p>
+    <a id="payLink" class="btn" href="#">🔒 Continue to secure payment · متابعة الدفع</a>
+  </div>
+</template>
+
+<script src="config.js"></script>
+<script src="common.js"></script>
+<script>
+  let CFG, qty, left = {};
+
+  (async () => {
+    let info;
+    try { info = await api({ api: 'info' }); }
+    catch (e) { return message('Booking is not available', esc(e.message), 'err'); }
+    CFG = info.cfg;
+    document.title = 'Tickets · ' + CFG.eventName;
+    $('#main').innerHTML = header('big');
+    $('#main').append($('#formTpl').content.cloneNode(true));
+
+    $('#nameAr').textContent = CFG.eventNameAr;
+    $('#price').textContent = 'Adult SAR ' + CFG.priceAdult + ' · Kid (' + CFG.kidAge + ') SAR ' + CFG.priceKid;
+    $('#adultEach').textContent = 'SAR ' + CFG.priceAdult + ' each';
+    $('#kidEach').textContent = 'SAR ' + CFG.priceKid + ' each';
+    $('#kidAge').innerHTML = esc(CFG.kidAge) + ' · <span dir="rtl">' + esc(CFG.kidAgeAr) + '</span>';
+    $('#holdEn').textContent = 'Almost done! Your places are held for ' + CFG.holdMinutes + ' minutes.';
+    $('#holdAr').textContent = 'تم حجز الأماكن لمدة ' + CFG.holdMinutes + ' دقيقة — أكمل الدفع.';
+
+    qty = { adults: CFG.minAdults, kids: 0 };
+    document.querySelectorAll('.qty button').forEach(b => b.onclick = () => { qty[b.dataset.t] += +b.dataset.d; refreshQty(); });
+    refreshQty();
+    renderDates(info.availability);
+    $('#f').addEventListener('submit', submit);
+  })();
+
+  function totalNow() { return qty.adults * CFG.priceAdult + qty.kids * CFG.priceKid; }
+
+  function refreshQty() {
+    $('#adults').textContent = qty.adults;
+    $('#kids').textContent = qty.kids;
+    document.querySelectorAll('.qty button').forEach(b => {
+      const t = b.dataset.t, d = +b.dataset.d, min = t === 'adults' ? CFG.minAdults : 0;
+      b.disabled = d < 0 ? qty[t] <= min : qty[t] >= CFG.maxPerType;
+    });
+    $('#total').textContent = 'SAR ' + totalNow();
+    $('#btnText').textContent = 'Pay SAR ' + totalNow() + ' & register · ادفع وسجّل';
+  }
+
+  function renderDates(avail) {
+    (avail || []).forEach(a => left[a.value] = a.left);
+    const checked = (document.querySelector('input[name=date]:checked') || {}).value;
+    $('#dates').innerHTML = '';
+    CFG.dates.forEach(d => {
+      const n = left[d.value], soldOut = n === 0;
+      const lab = document.createElement('label');
+      lab.className = 'opt' + (soldOut ? ' off' : '');
+      lab.innerHTML = '<input type="radio" name="date"><span class="l"></span><span class="left"></span>';
+      const input = lab.querySelector('input');
+      input.value = d.value; input.disabled = soldOut; input.checked = d.value === checked && !soldOut;
+      const l = lab.querySelector('.l');
+      l.append(d.label);
+      const small = document.createElement('small'); small.dir = 'rtl'; small.textContent = d.labelAr; l.append(small);
+      lab.querySelector('.left').textContent = n === undefined ? '' : soldOut ? 'Sold out' : (n <= 30 ? n + ' places left' : '');
+      $('#dates').append(lab);
+    });
+  }
+
+  // Same rule as the server: 05XXXXXXXX, +9665…, 009665…, Arabic digits allowed
+  function saudiMobile(raw) {
+    let s = String(raw || '').replace(/[٠-٩]/g, d => d.charCodeAt(0) - 0x0660)
+      .replace(/[۰-۹]/g, d => d.charCodeAt(0) - 0x06F0).replace(/[\s\-().]/g, '');
+    s = s.replace(/^(\+966|00966|966)/, '');
+    if (/^5\d{8}$/.test(s)) s = '0' + s;
+    return /^05\d{8}$/.test(s);
+  }
+
+  function showErr(msg) { $('#err').textContent = msg; $('#err').hidden = !msg; }
+
+  async function submit(e) {
+    e.preventDefault();
+    const f = e.target;
+    const data = { name: f.name.value, email: f.email.value, phone: f.phone.value,
+                   date: (f.querySelector('input[name=date]:checked') || {}).value,
+                   adults: qty.adults, kids: qty.kids };
+    if (!data.name.trim() || !data.email.trim() || !data.phone.trim()) return showErr('Please fill in all fields.');
+    if (!saudiMobile(data.phone)) return showErr('Please enter a valid Saudi mobile number, e.g. 05XXXXXXXX · أدخل رقم جوال سعودي صحيح');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(data.email.trim())) return showErr('Please enter a valid email address · أدخل بريداً إلكترونياً صحيحاً');
+    if (!data.date) return showErr('Please choose a date.');
+    showErr('');
+    $('#btn').disabled = true;
+    try {
+      const r = await api({ api: 'register', form: data });
+      $('#f').hidden = true;
+      $('#sumId').textContent = r.orderId;
+      $('#sumQty').textContent = r.adults + ' adult(s) + ' + r.kids + ' kid(s)';
+      $('#sumTotal').textContent = 'SAR ' + r.total;
+      $('#payLink').href = r.payUrl;
+      $('#next').hidden = false;
+    } catch (err) {
+      $('#btn').disabled = false;
+      showErr(err.message);
+      api({ api: 'info' }).then(i => renderDates(i.availability)).catch(() => {});
+    }
+  }
+</script>
+</body>
+</html>

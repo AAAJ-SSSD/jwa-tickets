@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>My tickets · JWA Gathering Night</title>
+<link rel="stylesheet" href="style.css">
+<script src="https://unpkg.com/qrcode-generator@1.4.4/qrcode.js"></script>
+<style>
+  .tk{border:1px solid var(--line);border-radius:16px;padding:14px;margin:14px 0;text-align:center}
+  .tk h2{margin:0;font-size:20px}
+  .tag{display:inline-block;font-size:12px;font-weight:700;border-radius:20px;padding:3px 10px;margin-top:4px}
+  .tag.Adult{background:#e7eefc;color:#1f4fb5}.tag.Kid{background:#fff1dc;color:#a85f00}
+  .qrBox{margin:10px auto 6px;min-height:120px;display:flex;align-items:center;justify-content:center}
+  .qrBox img{width:240px;height:240px;image-rendering:pixelated}
+  .used{font-size:18px;font-weight:800;color:var(--err);padding:30px 0}
+  .tip{background:var(--brand-bg);color:var(--ink);border-radius:12px;padding:10px 12px;font-size:14px;margin:10px 0}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card center" id="main"><div class="loading">Loading your tickets… · جارٍ تحميل التذاكر…</div></div>
+</div>
+<script src="config.js"></script>
+<script src="common.js"></script>
+<script>
+  // tickets.html?order=ORD-…&k=…  → all tickets of a booking
+  // tickets.html?ticket=JWA-…&k=… → one person's ticket
+  const mode = param('order') ? 'order' : 'ticket';
+  const id = param('order') || param('ticket'), k = param('k');
+
+  function qrImg(text) {
+    const q = qrcode(0, 'M');   // same settings as the QR in the email
+    q.addData(text);
+    q.make();
+    return q.createDataURL(8, 4);
+  }
+
+  function usedHtml(at) { return '<div class="used">✔ Used<br><span class="note">' + esc(at) + '</span></div>'; }
+
+  async function load() {
+    let r;
+    try { r = await api({ api: 'tickets', mode, id, k }); }
+    catch (e) { return message('Something went wrong', esc(e.message), 'err'); }
+    if (!r.ok && r.reason === 'NOT_PAID') {
+      return message('Payment not confirmed', 'This booking is not paid yet. If you have paid, please wait a few minutes.', 'warn');
+    }
+    if (!r.ok) return message('Ticket not found', 'This link is not valid.', 'err');
+
+    $('#main').innerHTML = header('big') +
+      '<h1>' + esc(r.name) + '</h1><p class="sub">' + esc(r.dateLabel) + '</p>' +
+      '<div class="tip"><b>Show one QR code per person at the entrance.</b> A screenshot or printout works too. ' +
+      'Each code works <b>once only</b>.<br><span dir="rtl">اعرض رمزاً لكل شخص عند الدخول. صورة الشاشة أو النسخة المطبوعة تعمل أيضاً. كل رمز يُستخدم مرة واحدة فقط.</span></div>' +
+      r.items.map(it =>
+        '<div class="tk" data-id="' + esc(it.id) + '"><h2>' + esc(it.label) + '</h2>' +
+        '<span class="tag ' + esc(it.type) + '">' + (it.type === 'Kid' ? 'KID · ' + esc(r.kidAge) : 'ADULT') + '</span>' +
+        '<div class="qrBox">' + (it.status === 'USED' ? usedHtml(it.usedAt)
+          : it.qr ? '<img src="' + qrImg(it.qr) + '" alt="QR code for ' + esc(it.label) + '">'
+          : '<div class="note">Not active</div>') + '</div>' +
+        '<div class="note">' + esc(it.id) + '</div></div>').join('');
+  }
+
+  // Every 2 minutes (and when the page is reopened) check if a ticket was scanned, to show "Used".
+  async function refresh() {
+    try {
+      const r = await api({ api: 'tickets', mode, id, k });
+      if (!r.ok) return;
+      r.items.forEach(t => {
+        if (t.status !== 'USED') return;
+        const box = document.querySelector('.tk[data-id="' + CSS.escape(t.id) + '"] .qrBox');
+        if (box && !box.querySelector('.used')) box.innerHTML = usedHtml(t.usedAt);
+      });
+    } catch (e) {}
+  }
+
+  load();
+  setInterval(refresh, 120000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+</script>
+</body>
+</html>

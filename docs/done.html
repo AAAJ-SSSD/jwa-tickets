@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Payment · JWA Gathering Night</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="wrap">
+  <div class="card center" id="main"><div class="loading">Checking your payment… · جارٍ التحقق من الدفع…</div></div>
+</div>
+<script src="config.js"></script>
+<script src="common.js"></script>
+<script>
+  // HALA sends the buyer here after paying. The back end asks HALA for the real status.
+  const id = param('id'), k = param('k');
+  let tries = 0;
+
+  async function check() {
+    let o;
+    try { o = await api({ api: 'order', id, k }); }
+    catch (e) { return message('Something went wrong', esc(e.message), 'err'); }
+    if (!o.ok) return message('Booking not found', 'This link is not valid.', 'err');
+
+    if (o.status === 'PAID') {
+      return message('Payment successful ✔',
+        'Thank you ' + esc(o.name) + '! Your tickets have been sent to ' + esc(o.email) + '.<br>' +
+        '<span dir="rtl">شكراً لك! تم إرسال التذاكر إلى بريدك الإلكتروني.</span>', 'ok',
+        { href: 'tickets.html?order=' + encodeURIComponent(id) + '&k=' + encodeURIComponent(k), text: 'Open my tickets · افتح تذاكري' });
+    }
+    if (o.status === 'FAILED') {
+      return message('Payment not completed',
+        'Your payment did not go through, so no tickets were issued. You can book again.<br>' +
+        '<span dir="rtl">لم تتم عملية الدفع، يمكنك الحجز مرة أخرى.</span>', 'err', { href: './', text: 'Back to booking' });
+    }
+    // Still pending: the confirmation can take a moment. Check again a few times.
+    message('Confirming your payment…',
+      'We have not received the payment confirmation yet. If you paid, your tickets will arrive by email shortly.<br>' +
+      '<span dir="rtl">لم يصلنا تأكيد الدفع بعد. إذا دفعت فستصلك التذاكر على بريدك قريباً.</span>', 'warn');
+    if (++tries < 6) setTimeout(check, 10000);
+  }
+  check();
+</script>
+</body>
+</html>

@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Test payment · JWA Gathering Night</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="wrap">
+  <div class="card" id="main"><div class="loading">Loading…</div></div>
+</div>
+<script src="config.js"></script>
+<script src="common.js"></script>
+<script>
+  // TEST mode only: stands in for HALA's payment page so the whole flow can be tried without real money.
+  const id = param('id'), k = param('k');
+  (async () => {
+    let o;
+    try { o = await api({ api: 'order', id, k }); }
+    catch (e) { return message('Something went wrong', esc(e.message), 'err'); }
+    if (!o.ok) return message('Booking not found', 'This link is not valid.', 'err');
+    if (!o.testMode) return message('Not available', 'Test payments are turned off.', 'err');
+    if (o.status === 'PAID') return message('Already paid', 'This booking is already paid.', 'ok',
+                                           { href: 'tickets.html?order=' + encodeURIComponent(id) + '&k=' + encodeURIComponent(k), text: 'Open my tickets' });
+
+    $('#main').innerHTML = header('small') +
+      '<div class="alert warn"><b>TEST MODE</b> — no real money is charged. This page stands in for HALA\'s payment page.</div>' +
+      '<h1>Test payment</h1>' +
+      '<div class="row"><span>Name</span><b>' + esc(o.name) + '</b></div>' +
+      '<div class="row"><span>Date</span><b>' + esc(o.dateLabel) + '</b></div>' +
+      '<div class="row"><span>Booking</span><b>' + esc(o.orderId) + '</b></div>' +
+      '<div class="row"><span>Tickets</span><b>' + esc(o.adults) + ' adult(s) + ' + esc(o.kids) + ' kid(s)</b></div>' +
+      '<div class="row"><span>Total</span><b>SAR ' + esc(o.total) + '</b></div><p></p>' +
+      '<div id="out"></div><button class="btn" id="pay">✔ Simulate successful payment</button>';
+
+    $('#pay').onclick = async () => {
+      const btn = $('#pay'), out = $('#out');
+      btn.disabled = true;
+      try {
+        const r = await api({ api: 'mockPay', id, k });
+        btn.hidden = true;
+        out.innerHTML = '<div class="alert ok"><b>Payment successful ✔</b><br>Tickets emailed to ' + esc(r.email) + '.</div>' +
+                        '<a class="btn" href="' + esc(r.ordersUrl) + '">Open my tickets</a>';
+      } catch (e) {
+        btn.disabled = false;
+        out.innerHTML = '<div class="alert err">' + esc(e.message) + '</div>';
+      }
+    };
+  })();
+</script>
+</body>
+</html>

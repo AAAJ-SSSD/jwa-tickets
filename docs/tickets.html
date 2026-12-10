@@ -46,6 +46,9 @@
     if (!r.ok && r.reason === 'NOT_PAID') {
       return message('Payment not confirmed', 'This booking is not paid yet. If you have paid, please wait a few minutes.', 'warn');
     }
+    if (!r.ok && r.reason === 'CANCELLED') {
+      return message('Booking cancelled', 'This booking was cancelled, so these tickets no longer work.<br><span dir="rtl">تم إلغاء هذا الحجز، لذلك لم تعد التذاكر صالحة.</span>', 'err');
+    }
     if (!r.ok) return message('Ticket not found', 'This link is not valid.', 'err');
 
     $('#main').innerHTML = header('big') +

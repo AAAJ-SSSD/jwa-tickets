@@ -67,7 +67,7 @@ function setup() {
   });
   const props = PropertiesService.getScriptProperties();
   if (!props.getProperty('SIGNING_SECRET')) props.setProperty('SIGNING_SECRET', Utilities.getUuid() + Utilities.getUuid());
-  if (!props.getProperty('STAFF_PIN')) props.setProperty('STAFF_PIN', String(Math.floor(100000 + Math.random() * 900000)));
+  if (!props.getProperty('STAFF_PIN')) props.setProperty('STAFF_PIN', newPin_());
   Logger.log('Setup done. Staff PIN: ' + props.getProperty('STAFF_PIN'));
 }
 
@@ -77,7 +77,10 @@ function onOpen() {
   SpreadsheetApp.getUi().createMenu('🎟 Tickets')
     .addItem('Resend tickets email (selected order)', 'menuResendEmail')
     .addItem('Mark selected order as PAID (manual)', 'menuMarkPaid')
+    .addItem('Cancel selected order (refund)', 'menuCancelOrder')
+    .addSeparator()
     .addItem('Show staff PIN', 'menuShowPin')
+    .addItem('Make a new staff PIN', 'menuNewPin')
     .addToUi();
 }
 
@@ -104,6 +107,45 @@ function menuMarkPaid() {
 
 function menuShowPin() {
   SpreadsheetApp.getUi().alert('Staff scanner PIN: ' + PropertiesService.getScriptProperties().getProperty('STAFF_PIN'));
+}
+
+// New 8-digit PIN. Every staff phone is logged out and must enter the new PIN.
+function menuNewPin() {
+  const ui = SpreadsheetApp.getUi();
+  if (ui.alert('Make a new staff PIN?\nEvery scanner phone will be logged out and must enter the new PIN.', ui.ButtonSet.YES_NO) !== ui.Button.YES) return;
+  const pin = newPin_();
+  PropertiesService.getScriptProperties().setProperty('STAFF_PIN', pin);
+  ui.alert('New staff PIN: ' + pin);
+}
+
+function newPin_() { return String(Math.floor(10000000 + Math.random() * 90000000)); }
+
+// Cancels a booking (for example after a refund): the order and its unused tickets become CANCELLED,
+// their seats are freed, and the scanner refuses those tickets. Refund the money in HALA yourself.
+function menuCancelOrder() {
+  const o = selectedOrder_();
+  if (!o) return;
+  const ui = SpreadsheetApp.getUi();
+  if (o.Status === 'CANCELLED') { ui.alert('This order is already cancelled.'); return; }
+  const tickets = findAll_('Tickets', 'OrderID', o.OrderID);
+  const used = tickets.filter(t => t.Status === 'USED').length;
+  const ok = ui.alert('Cancel ' + o.OrderID + ' (' + o.Name + ', ' + o.Adults + ' adult(s) + ' + o.Kids + ' kid(s), SAR ' + o.TotalSAR + ')?\n' +
+    (used ? used + ' of its tickets were already used and stay as USED. ' : '') +
+    'The other tickets will stop working and their seats become free again.\n' +
+    'Refund the money in the HALA dashboard yourself.', ui.ButtonSet.YES_NO);
+  if (ok !== ui.Button.YES) return;
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    update_('Orders', o._row, { Status: 'CANCELLED', Notes: addNote_(o.Notes, 'Cancelled') });
+    tickets.forEach(t => {
+      if (t.Status !== 'USED') update_('Tickets', t._row, { Status: 'CANCELLED', Notes: addNote_(t.Notes, 'Order cancelled') });
+    });
+    SpreadsheetApp.flush();
+  } finally {
+    lock.releaseLock();
+  }
+  ui.alert(o.OrderID + ' is cancelled.');
 }
 
 function selectedOrder_() {
@@ -160,16 +202,17 @@ function api_(b) {
       case 'order':       return orderStatus_(b.id, b.k);
       case 'tickets':     return ticketsApi_(b.mode, b.id, b.k);
       case 'mockPay':     return Object.assign({ ok: true }, mockPay_(b.id, b.k));
-      // ---- staff scanner (every call needs the PIN)
-      case 'login':       checkPin_(b.pin); return { ok: true, stats: stats_() };
-      case 'stats':       checkPin_(b.pin); return { ok: true, stats: stats_() };
-      case 'lookup':      checkPin_(b.pin); return lookupTicket_(b.id);
+      // ---- staff scanner. Login needs the PIN and returns a session key for the day;
+      //      every other staff call needs that key (see checkStaff_).
+      case 'login':       checkPin_(b.pin); return { ok: true, session: newSession_(), stats: stats_() };
+      case 'stats':       checkStaff_(b); return { ok: true, stats: stats_() };
+      case 'lookup':      checkStaff_(b); return lookupTicket_(b.id);
       case 'preview': {   // scan → preview (nothing saved) → staff taps Admit
-        checkPin_(b.pin);
+        checkStaff_(b);
         const p = parseToken_(b.t);
         return p.ok ? previewTicket_(p.id) : { ok: false, reason: p.reason };
       }
-      case 'admit':       checkPin_(b.pin); return Object.assign(doCheckIn_(String(b.id || '').trim().toUpperCase(), 'scanner Admit button'), { stats: stats_() });
+      case 'admit':       checkStaff_(b); return Object.assign(doCheckIn_(String(b.id || '').trim().toUpperCase(), 'scanner Admit button'), { stats: stats_() });
       default:            return { error: 'Unknown request.' };
     }
   } catch (err) {
@@ -205,6 +248,7 @@ function register_(form) {
   lock.waitLock(20000);
   let order;
   try {
+    delete ROWS_.Orders;                 // read fresh inside the lock
     const left = seatsLeft_(date);
     if (left < adults + kids) throw new Error(left <= 0 ? 'Sorry, this date is sold out.' : 'Sorry, only ' + left + ' places are left on this date.');
 
@@ -219,6 +263,7 @@ function register_(form) {
     const ts = sh_('Tickets');
     ts.getRange(ts.getLastRow() + 1, 1, rows.length, TABLES.Tickets.length).setValues(rows);
     SpreadsheetApp.flush();
+    delete ROWS_.Orders; delete ROWS_.Tickets;
   } finally {
     lock.releaseLock();
   }
@@ -275,6 +320,7 @@ function markOrderPaid_(orderId, ref, via) {
   lock.waitLock(20000);
   let o, changed = false;
   try {
+    delete ROWS_.Orders; delete ROWS_.Tickets;   // read fresh inside the lock
     o = find_('Orders', 'OrderID', orderId);
     if (!o) return null;
     if (o.Status === 'PENDING') {
@@ -373,6 +419,7 @@ function ticketsFor_(mode, id, k) {
 function ticketsApi_(mode, id, k) {
   const r = ticketsFor_(mode, id, k);
   if (!r) return { ok: false, reason: 'NOT_FOUND' };
+  if (r.order.Status === 'CANCELLED') return { ok: false, reason: 'CANCELLED' };
   if (r.order.Status !== 'PAID') return { ok: false, reason: 'NOT_PAID' };
   return {
     ok: true, name: r.order.Name, dateLabel: dateLabel_(r.order.EventDate), kidAge: CONFIG.KID_AGE_LABEL,
@@ -431,7 +478,7 @@ function lookupTicket_(id) {
     orderId = t.OrderID;
   }
   const o = find_('Orders', 'OrderID', orderId);
-  if (!o || o.Status !== 'PAID' && o.Status !== 'PENDING') return { found: false };
+  if (!o) return { found: false };
   return {
     found: true, orderId: o.OrderID, name: o.Name, phone: o.Phone, dateLabel: dateLabel_(o.EventDate), status: o.Status,
     tickets: findAll_('Tickets', 'OrderID', o.OrderID).map(t => ({ id: t.TicketID, label: t.Label, type: t.Type,
@@ -457,11 +504,13 @@ function doCheckIn_(id, method) {
   const lock = LockService.getScriptLock();
   lock.waitLock(20000);
   try {
+    delete ROWS_.Tickets;                // read fresh inside the lock (another door may have just admitted)
     const t = find_('Tickets', 'TicketID', id);
     if (!t) return { ok: false, reason: 'NOT_FOUND' };
     const info = { id: t.TicketID, holder: t.Holder, label: t.Label, type: t.Type,
                    kidAge: CONFIG.KID_AGE_LABEL, dateLabel: dateLabel_(t.EventDate) };
     if (t.Status === 'USED') return Object.assign(info, { ok: false, reason: 'ALREADY_USED', usedAt: fmt_(t.UsedAt) });
+    if (t.Status === 'CANCELLED') return Object.assign(info, { ok: false, reason: 'CANCELLED' });
     if (t.Status !== 'PAID') return Object.assign(info, { ok: false, reason: 'NOT_PAID' });
 
     update_('Tickets', t._row, { Status: 'USED', UsedAt: new Date(), Notes: addNote_(t.Notes, 'Checked in (' + method + ')') });
@@ -478,15 +527,34 @@ function doCheckIn_(id, method) {
   }
 }
 
+// The PIN is only typed at login. Too many wrong PINs pause new logins for 10 minutes,
+// but phones that are already logged in keep scanning (they use their session key).
 function checkPin_(pin) {
   const cache = CacheService.getScriptCache();
   const fails = Number(cache.get('pinFails') || 0);
-  if (fails >= 10) throw new Error('Too many wrong PIN attempts. Wait 10 minutes.');
-  const real = PropertiesService.getScriptProperties().getProperty('STAFF_PIN');
-  if (!real || String(pin || '').trim() !== real) {
+  if (fails >= 20) throw new Error('Too many wrong PIN attempts. Wait 10 minutes.');
+  if (!staffPin_() || String(pin || '').trim() !== staffPin_()) {
     cache.put('pinFails', String(fails + 1), 600);
     throw new Error('Wrong staff PIN.');
   }
+}
+
+function staffPin_() { return PropertiesService.getScriptProperties().getProperty('STAFF_PIN') || ''; }
+
+// Session key = date + signature of (date + current PIN). Nothing is stored. It works until the
+// end of the next day (an event night runs past midnight), and stops working when the PIN changes.
+function newSession_() {
+  const day = Utilities.formatDate(new Date(), CONFIG.TIMEZONE, 'yyyy-MM-dd');
+  return day + '.' + sign_('staff:' + day + ':' + staffPin_());
+}
+
+function checkStaff_(b) {
+  const parts = String(b.session || '').split('.');
+  const today = Utilities.formatDate(new Date(), CONFIG.TIMEZONE, 'yyyy-MM-dd');
+  const yesterday = Utilities.formatDate(new Date(Date.now() - 864e5), CONFIG.TIMEZONE, 'yyyy-MM-dd');
+  if (parts.length === 2 && (parts[0] === today || parts[0] === yesterday) && staffPin_() &&
+      sign_('staff:' + parts[0] + ':' + staffPin_()) === parts[1]) return;
+  throw new Error('LOGIN_AGAIN');
 }
 
 function stats_() {
@@ -518,7 +586,16 @@ function sh_(name) {
   return sh;
 }
 
+// Each request reads a sheet at most once: rows are kept in ROWS_ until the request ends.
+// update_ keeps them up to date; adding rows (addRows_) clears them.
+const ROWS_ = {};
+
 function rows_(name) {
+  if (!ROWS_[name]) ROWS_[name] = readRows_(name);
+  return ROWS_[name];
+}
+
+function readRows_(name) {
   const sh = sh_(name), h = TABLES[name], last = sh.getLastRow();
   if (last < 2) return [];
   return sh.getRange(2, 1, last - 1, h.length).getValues().map((v, i) => {
@@ -546,6 +623,8 @@ function findAll_(name, col, value) {
 function update_(name, rowNum, patch) {
   const sh = sh_(name), h = TABLES[name];
   Object.keys(patch).forEach(k => sh.getRange(rowNum, h.indexOf(k) + 1).setValue(patch[k]));
+  const r = ROWS_[name] && ROWS_[name].find(x => x._row === rowNum);
+  if (r) Object.assign(r, patch);
 }
 
 function updateWhere_(name, col, value, patch) {

@@ -174,7 +174,7 @@
 
 <script>
 const $ = s => document.querySelector(s);
-let PIN = '', scanner = null, busy = false, lastText = '', lastAt = 0, quietUntil = 0, stats = null, recent = [];
+let SESSION = '', OLD_PIN = '', scanner = null, busy = false, lastText = '', lastAt = 0, quietUntil = 0, stats = null, recent = [];
 
 const SVG = {
   ok:   '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
@@ -184,34 +184,64 @@ const SVG = {
 };
 
 // ---- talk to Apps Script (POST text/plain → no CORS preflight)
+// After login every call carries the day's session key instead of the PIN.
 async function api(body) {
-  const res = await fetch(API_URL, { method: 'POST', body: JSON.stringify(Object.assign({ pin: PIN }, body)),
+  const res = await fetch(API_URL, { method: 'POST', body: JSON.stringify(Object.assign({ session: SESSION }, OLD_PIN ? { pin: OLD_PIN } : {}, body)),
                                       headers: { 'Content-Type': 'text/plain;charset=utf-8' } });
   const data = await res.json();
+  if (data.error === 'LOGIN_AGAIN') { showLogin('Please enter the staff PIN again.'); throw new Error('Please enter the staff PIN again.'); }
   if (data.error) throw new Error(data.error);
   return data;
 }
 const esc = s => { const d = document.createElement('div'); d.textContent = s == null ? '' : String(s); return d.innerHTML; };
 
 // ---- login
-try { $('#door').value = localStorage.getItem('door') || ''; recent = JSON.parse(localStorage.getItem('recent') || '[]'); } catch (e) {}
+try {
+  $('#door').value = localStorage.getItem('door') || ''; recent = JSON.parse(localStorage.getItem('recent') || '[]');
+  SESSION = localStorage.getItem('session') || '';
+} catch (e) {}
+
+function enterApp(stats) {
+  $('#doorName').textContent = ($('#door').value.trim() || 'Door') + ' · scanning';
+  setStats(stats); drawRecent();
+  $('#login').hidden = true; $('#app').hidden = false;
+  if (!scanner) startCamera(); else resumeCam();
+}
+
+function showLogin(msg) {
+  SESSION = '';
+  try { localStorage.removeItem('session'); } catch (e) {}
+  pauseCam();
+  $('#sheetWrap').hidden = true; $('#panelWrap').hidden = true; busy = false;
+  $('#app').hidden = true; $('#login').hidden = false;
+  $('#loginErr').textContent = msg || '';
+}
+
 $('#go').onclick = async () => {
   if (API_URL.indexOf('/exec') < 0) { $('#loginErr').textContent = 'Set API_URL in config.js first.'; return; }
-  PIN = $('#pin').value.trim();
   $('#go').disabled = true; $('#loginErr').textContent = '';
   try {
-    const r = await api({ api: 'login' });
+    const pin = $('#pin').value.trim();
+    const r = await api({ api: 'login', pin });
+    SESSION = r.session || '';
+    OLD_PIN = r.session ? '' : pin;      // older Apps Script without sessions: keep sending the PIN
+    $('#pin').value = '';
     const door = $('#door').value.trim() || 'Door';
-    try { localStorage.setItem('door', door); } catch (e) {}
-    $('#doorName').textContent = door + ' · scanning';
-    setStats(r.stats); drawRecent();
-    $('#login').hidden = true; $('#app').hidden = false;
-    startCamera();
+    try { localStorage.setItem('door', door); if (SESSION) localStorage.setItem('session', SESSION); } catch (e) {}
+    enterApp(r.stats);
   } catch (e) {
     $('#loginErr').textContent = e.message === 'Failed to fetch' ? 'No connection to the ticket system.' : e.message;
   }
   $('#go').disabled = false;
 };
+
+// Reopened the page the same day? Go straight back to scanning.
+if (SESSION) api({ api: 'stats' }).then(r => enterApp(r.stats)).catch(() => {});
+
+// Tap the door name to log out (e.g. to change door or hand the phone over).
+$('#doorName').style.cursor = 'pointer';
+$('#doorName').title = 'Tap to log out';
+$('#doorName').onclick = () => { if (confirm('Log out of the scanner on this phone?')) showLogin(''); };
 $('#pin').addEventListener('keydown', e => { if (e.key === 'Enter') $('#go').click(); });
 
 // ---- counter
@@ -304,6 +334,9 @@ function showPreview(r) {
   } else if (r.status === 'USED') {
     tone = 'err'; title = 'Already used at ' + r.usedAt;
     extra = '<div class="note" style="background:#fdecec;color:#8e1b1b">Do not admit again. Check the booking with Search if there is a problem.</div>';
+  } else if (r.status === 'CANCELLED') {
+    tone = 'err'; title = 'Booking cancelled';
+    extra = '<div class="note" style="background:#fdecec;color:#8e1b1b">This booking was cancelled (refunded). Do not admit.</div>';
   } else if (r.status !== 'PAID') {
     tone = 'err'; title = 'Not paid';
   } else if (r.wrongDay) {
@@ -343,7 +376,7 @@ async function admit(r) {
   try {
     const res = await api({ api: 'admit', id: r.id });
     if (res.stats) setStats(res.stats);
-    if (!res.ok) { showPreview(Object.assign({}, r, { status: res.reason === 'ALREADY_USED' ? 'USED' : 'X', usedAt: res.usedAt })); return; }
+    if (!res.ok) { showPreview(Object.assign({}, r, { status: res.reason === 'ALREADY_USED' ? 'USED' : res.reason === 'CANCELLED' ? 'CANCELLED' : 'X', usedAt: res.usedAt })); return; }
     addRecent('#0f8a4c', r.label + ' · ' + r.holder);
     $('#sheet').innerHTML = '<div class="done"><div class="ic">' + SVG.big + '</div><b>Admitted</b>' +
       '<div class="meta">' + esc(r.label) + ' · ' + esc(r.holder) + ' · group ' + res.groupIn + ' of ' + res.groupTotal + ' in</div></div>';
@@ -399,7 +432,7 @@ $('#find').onclick = async () => {
     const o = await api({ api: 'lookup', id });
     if (!o.found) { out.innerHTML = '<div class="meta">Nothing found with this ID.</div>'; return; }
     out.innerHTML = '<div style="font-weight:800;font-size:17px">' + esc(o.name) + '</div><div class="meta" style="margin:2px 0 8px">' +
-      esc(o.phone) + ' · ' + esc(o.orderId) + ' · ' + esc(o.dateLabel) + (o.status !== 'PAID' ? ' · <b style="color:#c62828">NOT PAID</b>' : '') + '</div>';
+      esc(o.phone) + ' · ' + esc(o.orderId) + ' · ' + esc(o.dateLabel) + (o.status !== 'PAID' ? ' · <b style="color:#c62828">' + (o.status === 'CANCELLED' ? 'CANCELLED' : 'NOT PAID') + '</b>' : '') + '</div>';
     o.tickets.forEach(t => {
       const row = document.createElement('div'); row.className = 'tk';
       const label = document.createElement('span');
